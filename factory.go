@@ -17,13 +17,15 @@ import (
 //	plugin "pg" "v0.1.0" store
 //	# config/store.tln
 //	store pg {
-//	  dsn     env "TLN_PG_DSN"
-//	  tenant  "acme"
-//	  migrate "true"
-//	  view.day "public.tln_days"
+//	  dsn         env "TLN_PG_DSN"
+//	  tenant_from "athlete_id"
+//	  migrate     "true"
+//	  view.day    "public.tln_days"
 //	}
 //
-// Keys: dsn (required), tenant, schema (default "tln"), table (default
+// Keys: dsn (required), tenant (a fixed tenant) or tenant_from (the run
+// context key each operation takes its tenant from — never both),
+// schema (default "tln"), table (default
 // "facts"), decisions (default "decisions"), migrate ("true" runs Migrate),
 // and per source view view.<type> "<relation>" with optional
 // view.<type>.prefix, view.<type>.offset and view.<type>.shared.
@@ -42,7 +44,20 @@ func optionsFromConfig(name string, cfg map[string]string) ([]Option, string, er
 	if dsn == "" {
 		return nil, "", fmt.Errorf("tln-pg: store %q requires a `dsn` (e.g. dsn env \"TLN_PG_DSN\")", name)
 	}
-	opts := []Option{WithTenantID(cfg["tenant"]), WithTable(cfg["schema"], cfg["table"]), WithDecisionsTable(cfg["decisions"])}
+	opts := []Option{WithTable(cfg["schema"], cfg["table"]), WithDecisionsTable(cfg["decisions"])}
+	tenant, hasTenant := cfg["tenant"]
+	from, hasFrom := cfg["tenant_from"]
+	switch {
+	case hasTenant && hasFrom:
+		return nil, "", fmt.Errorf("tln-pg: store %q: set either `tenant` (one fixed tenant) or `tenant_from` (the tenant each run names in its context), not both", name)
+	case hasFrom:
+		if strings.TrimSpace(from) == "" {
+			return nil, "", fmt.Errorf("tln-pg: store %q: tenant_from must name a context key (e.g. tenant_from \"athlete_id\")", name)
+		}
+		opts = append(opts, WithTenantFromContext(from))
+	default:
+		opts = append(opts, WithTenantID(tenant))
+	}
 	switch strings.ToLower(cfg["migrate"]) {
 	case "", "false", "no", "0":
 	case "true", "yes", "1":
@@ -61,7 +76,7 @@ func optionsFromConfig(name string, cfg map[string]string) ([]Option, string, er
 		rest, ok := strings.CutPrefix(k, "view.")
 		if !ok {
 			switch k {
-			case "dsn", "tenant", "schema", "table", "decisions", "migrate":
+			case "dsn", "tenant", "tenant_from", "schema", "table", "decisions", "migrate":
 				continue
 			}
 			return nil, "", fmt.Errorf("tln-pg: store %q: unknown config key %q", name, k)

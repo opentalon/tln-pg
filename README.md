@@ -14,11 +14,35 @@ plugin "pg" "v0.1.0" store
 ```tln
 # config/store.tln  (absent → in-memory; env resolves at run time)
 store pg {
-  dsn     env "TLN_PG_DSN"     # postgres://user:pass@host:5432/db
-  tenant  "acme"               # every read and write is scoped to it
-  migrate "true"               # create tln.facts / tln.decisions if missing
+  dsn         env "TLN_PG_DSN"   # postgres://user:pass@host:5432/db
+  tenant_from "athlete_id"       # each run names its tenant in context.athlete_id
+  migrate     "true"             # create tln.facts / tln.decisions if missing
 }
 ```
+
+This is a server setup: **one** store config and **one** connection pool serve every tenant. Your app supplies `athlete_id` with each run, as a run-context value (the same value a program can read as `context.athlete_id`). The store scopes every read and write of that run to that athlete: queries, `was … ago`, `enrich` freshness, writes, retracts, the decision log and erasure. The rule files stay tenant-free.
+
+It **fails closed**: a run that carries no `athlete_id`, or an empty one, gets an error from the store. It never falls back to an empty or default tenant. The value must be a string or an integer (an integer `17` is the tenant `"17"`). Other types, floats included, are rejected rather than guessed at.
+
+For a single-tenant deployment, fix the tenant in the config instead. `tln run` from the command line supplies no run context, so it needs one of these forms:
+
+```tln
+# config/store.tln — one tenant for the whole deployment
+store pg {
+  dsn     env "TLN_PG_DSN"
+  tenant  "acme"               # every read and write is scoped to it
+  migrate "true"
+}
+```
+```tln
+# config/store.tln — a per-process job (cron, worker) told its tenant by the environment
+store pg {
+  dsn    env "TLN_PG_DSN"
+  tenant env "TLN_TENANT"
+}
+```
+
+`tenant` and `tenant_from` are mutually exclusive: setting both is a config error at startup.
 ```tln
 // rules.tln — detect/rules just use "the store"
 define "heavy" {
@@ -40,7 +64,7 @@ detect "Certification regressed" {
 ```
 ```bash
 export TLN_PG_DSN=postgres://localhost:5432/app
-tln bundle && tln run rules.tln
+tln bundle && tln run rules.tln     # with `tenant "acme"` (or `tenant env …`)
 ```
 
 ### Config keys
@@ -48,7 +72,8 @@ tln bundle && tln run rules.tln
 | key | default | meaning |
 |---|---|---|
 | `dsn` | (required) | libpq URL or `key=value` string; pool settings such as `pool_max_conns=8` go in it |
-| `tenant` | `""` | tenant every query and write is scoped to |
+| `tenant` | `""` | one fixed tenant every query and write is scoped to |
+| `tenant_from` | | run-context key each run's tenant is read from (e.g. `"athlete_id"`). The app supplies it per run; a run without it is refused. Excludes `tenant` |
 | `schema` | `tln` | schema of the log tables |
 | `table` | `facts` | facts log table |
 | `decisions` | `decisions` | decision log table |
@@ -65,7 +90,7 @@ Prepare data with a plain Postgres view (or point at a table) and tln reads it w
 ```sql
 CREATE VIEW public.tln_days AS
 SELECT d.id,                  -- required: integer entity id
-       d.athlete AS tenant,   -- matched against the store's tenant
+       d.athlete AS tenant,   -- matched against the run's tenant
        d.hrv, d.sleep_hours AS sleep, d.note,
        d.updated_at           -- optional: freshness + time-travel visibility
 FROM daily_metrics d;
@@ -73,10 +98,10 @@ FROM daily_metrics d;
 ```tln
 # config/store.tln
 store pg {
-  dsn      env "TLN_PG_DSN"
-  tenant   "athlete-17"
-  migrate  "true"
-  view.day "public.tln_days"
+  dsn         env "TLN_PG_DSN"
+  tenant_from "athlete_id"
+  migrate     "true"
+  view.day    "public.tln_days"
 }
 ```
 ```tln
@@ -91,7 +116,7 @@ rule "Rest day" {
 }
 ```
 
-The convention: each row is one record whose `type` is the configured name. Column `id` (smallint / integer / bigint) is the entity id, plus `view.<type>.offset`. Column `tenant` filters rows to the store's tenant. A source without one is rejected at startup, so a view that forgot its tenant column can't show one tenant's rows to another; reference data that every tenant may read (zones, exercise catalogues) is mapped with `view.<type>.shared "true"`, and a shared source must not have a `tenant` column. Column `updated_at`, if present, is the row's write time. Every other column is an attribute: `attr "<prefix><column>"`, stored as `:attr/<prefix><column>`. The view's columns are checked when the store opens. A missing relation, a missing or non-integer `id`, a missing `tenant` on a non-shared source, or a non-timestamp `updated_at` stops startup with an error that names the problem.
+The convention: each row is one record whose `type` is the configured name. Column `id` (smallint / integer / bigint) is the entity id, plus `view.<type>.offset`. Column `tenant` filters rows to the tenant of the run (from `tenant_from`) or the store (`tenant`). A source without one is rejected at startup, so a view that forgot its tenant column can't show one tenant's rows to another; reference data that every tenant may read (zones, exercise catalogues) is mapped with `view.<type>.shared "true"`, and a shared source must not have a `tenant` column. Column `updated_at`, if present, is the row's write time. Every other column is an attribute: `attr "<prefix><column>"`, stored as `:attr/<prefix><column>`. The view's columns are checked when the store opens. A missing relation, a missing or non-integer `id`, a missing `tenant` on a non-shared source, or a non-timestamp `updated_at` stops startup with an error that names the problem.
 
 | Postgres column type | tln value |
 |---|---|
@@ -197,7 +222,7 @@ Each path is counted, so tests and operators can see which one ran.
 
 - **Freshness** (`enrich … stale_after`). The last-written time of a cell is its latest `assert` or `refresh` since its last retraction, so re-asserting an unchanged value refreshes it. A source cell's last-written time is the row's `updated_at` (or a later logged refresh). A cell that is not set has no write time.
 - **Time travel** (`was ( … ) N ago`). The same translated query runs over state rows with `written_at <= t AND (retracted_at IS NULL OR retracted_at > t)`. Source rows count as visible at `t` when `updated_at <= t`, and always when the view has no `updated_at`. Sources have no history, so their *current* values are used. Bare entities (declared with no attributes) don't exist in the past, as in MemoryStore.
-- **Tenants.** Every statement filters on the configured tenant. A per-athlete or per-customer tenant makes everything learned from the data, such as `learned_threshold` percentiles and `calculate` averages, personal to that tenant. For defence in depth you can add Postgres row-level security on `tln.facts` / `tln.decisions` keyed on a session setting, and give each tenant's role its own DSN.
+- **Tenants.** Every statement filters on the tenant: the one the run names (`tenant_from`) or the configured one (`tenant`). With `tenant_from`, freshness is answered for the run's tenant too. A host asking for a write time without a run can only get "unknown", which makes `enrich` refresh rather than read another tenant's times. A per-athlete or per-customer tenant makes everything learned from the data, such as `learned_threshold` percentiles and `calculate` averages, personal to that tenant. For defence in depth you can add Postgres row-level security on `tln.facts` / `tln.decisions` keyed on a session setting, and give each tenant's role its own DSN.
 - **GDPR erasure.** Hard-deleting a tenant is the only operation that deletes from the logs. It removes the tenant's facts and decision rows in one transaction and never touches source tables. The host can call the store's purge, or run it in SQL:
 
   ```sql
@@ -241,6 +266,7 @@ It prefers a local `pg_ctl` (or `PG_BIN`), falls back to `docker run postgres:<v
 - **Differential conformance.** Seeded random fact histories (asserts, refreshes, all three retract forms, every value type including NaN, -0, lists and nil) and random queries (patterns, every predicate op over mixed and missing values, nested `not` / `or`, aggregates and group-by, rule calls, full text) run on MemoryStore and on Postgres, current and as-of. The results must match exactly: same rows, same order, same Go types. Freshness is compared for every cell. The default run is about 7,000 queries; a failure is shrunk and printed with its facts, the generated SQL and the log rows.
 - **Source views.** The same comparison runs over a customer table behind a view, with shadowing writes, tombstones, NULLs, tenant filtering and `updated_at` freshness. A check confirms the source is never written.
 - **End-to-end.** Real programs run through the engine on Postgres and on MemoryStore and must give identical results: rules with verdicts and actions, `define` / `is`, arithmetic, `detect`, `calculate`, `learned_threshold`, `was … ago`, `enrich` staleness with a fake tool, retracts, tenant isolation, a rule over a view, and the decision log round trip.
+- **Tenant from the run.** Two athletes run through one `tenant_from` store and pool, each with its own run context. The tests check isolation both ways for reads, writes and retracts, view rows filtered by the `tenant` column, per-tenant `enrich` staleness, per-tenant decision log and erasure, and refusal of every operation when the run has no tenant, an empty one or an unusable one. They also check that `tenant` together with `tenant_from` is a config error.
 - **Unit tests** cover SQL generation, value codecs and config parsing, and need no database.
 
 CI (`.github/workflows/ci.yml`) runs unit tests without a database; the full suite against `postgres:15`, `16`, `17` and `18` service containers; golangci-lint (pinned); and a gofmt check.

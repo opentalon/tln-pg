@@ -17,6 +17,10 @@ import (
 // Rows come back in MemoryStore's order: ascending entity id, or for
 // aggregates the group order MemoryStore produces.
 func (s *Store) Query(ctx context.Context, q factstore.Query) ([][]any, error) {
+	s, err := s.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return s.query(ctx, q, nil)
 }
 
@@ -25,6 +29,10 @@ func (s *Store) Query(ctx context.Context, q factstore.Query) ([][]any, error) {
 // then. Implements factstore.TimeTraveler. As in MemoryStore, rule calls
 // resolve against current state.
 func (s *Store) QueryAsOf(ctx context.Context, q factstore.Query, asOf time.Time) ([][]any, error) {
+	s, err := s.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
 	t := asOf.Truncate(time.Microsecond)
 	return s.query(ctx, q, &t)
 }
@@ -420,13 +428,39 @@ func (s *Store) fallbackQuery(ctx context.Context, q factstore.Query, asOf *time
 // set. For a cell whose value comes from a source view it is the later of
 // the row's updated_at (if the view has one) and any refresh logged since.
 // Implements factstore.Freshness; errors read as "unknown".
+//
+// On a store that takes its tenant from the run context it always reports
+// "unknown": this ctx-free form cannot know which tenant is asking, and
+// answering for the empty or any default tenant would leak another tenant's
+// write times. tln calls [Store.LastWrittenContext] instead; "unknown" only
+// makes an enrich refresh the record.
 func (s *Store) LastWritten(recordID, attribute string) (time.Time, bool) {
-	id, err := parseRecordID(recordID)
-	if err != nil || attribute == "" {
+	if s.tenantFrom != "" {
 		return time.Time{}, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.sh.freshnessTimeout)
 	defer cancel()
+	return s.lastWritten(ctx, recordID, attribute)
+}
+
+// LastWrittenContext is [Store.LastWritten] for the tenant ctx names (or the
+// fixed tenant). Implements factstore.FreshnessContext, which tln prefers.
+// A missing tenant in the run context, or any error, reads as "unknown".
+func (s *Store) LastWrittenContext(ctx context.Context, recordID, attribute string) (time.Time, bool) {
+	sc, err := s.scoped(ctx)
+	if err != nil {
+		return time.Time{}, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.sh.freshnessTimeout)
+	defer cancel()
+	return sc.lastWritten(ctx, recordID, attribute)
+}
+
+func (s *Store) lastWritten(ctx context.Context, recordID, attribute string) (time.Time, bool) {
+	id, err := parseRecordID(recordID)
+	if err != nil || attribute == "" {
+		return time.Time{}, false
+	}
 	t := s.sh.factsTable()
 	var (
 		liveKind *string
