@@ -665,20 +665,24 @@ func translate(sh *shared, tenant string, q factstore.Query, asOf *time.Time, cl
 					sel = append(sel, "0::float8")
 					continue
 				}
-				sel = append(sel, fmt.Sprintf("COALESCE(sum(%s ORDER BY d.entity), 0)::float8", x.n))
+				// MemoryStore's sum starts from +0, so it never yields -0;
+				// Postgres seeds with the first value. Adding +0 normalizes.
+				sel = append(sel, fmt.Sprintf("(COALESCE(sum(%s ORDER BY d.entity), 0)::float8 + 0::float8)", x.n))
 			case "avg":
 				if !ok {
 					sel = append(sel, "0::float8")
 					continue
 				}
-				sel = append(sel, fmt.Sprintf("(CASE WHEN count(%[1]s) = 0 THEN 0::float8 ELSE sum(%[1]s ORDER BY d.entity) / count(%[1]s) END)", x.n))
+				sel = append(sel, fmt.Sprintf("(CASE WHEN count(%[1]s) = 0 THEN 0::float8 ELSE (sum(%[1]s ORDER BY d.entity) + 0::float8) / count(%[1]s) END)", x.n))
 			case "min", "max":
 				if !ok {
 					sel = append(sel, "NULL::float8")
 					continue
 				}
 				sel = append(sel, fmt.Sprintf("%s(%s)", a.Fn, x.n))
-				nanParts = append(nanParts, fmt.Sprintf("COALESCE(bool_or(%s = 'NaN'::float8), false)", x.n))
+				// NaN and -0 make MemoryStore's min/max depend on row order
+				// (NaN never compares, -0 == +0 keeps whichever came first).
+				nanParts = append(nanParts, fmt.Sprintf("COALESCE(bool_or(%[1]s = 'NaN'::float8 OR (%[1]s = 0 AND %[1]s::text = '-0')), false)", x.n))
 			default:
 				sel = append(sel, "NULL::float8")
 			}

@@ -29,7 +29,15 @@ var genAttrs = []string{":record/type", ":attr/a", ":attr/b", ":attr/s", ":attr/
 var genStrings = []string{"", "a", "ab", "abc", "b", "ba", "A", "5", "über", "x y", "vehicle", "depot"}
 
 type gen struct {
-	r *rand.Rand
+	r     *rand.Rand
+	attrs []string // attributes patterns draw from (default genAttrs)
+}
+
+func (g *gen) attr() string {
+	if len(g.attrs) > 0 {
+		return g.attrs[g.pick(len(g.attrs))]
+	}
+	return genAttrs[g.pick(len(genAttrs))]
 }
 
 func (g *gen) pick(n int) int { return g.r.Intn(n) }
@@ -122,7 +130,7 @@ func (g *gen) clause(depth int, allowFallback bool) factstore.Clause {
 	}
 	switch {
 	case x < 0.38:
-		attr := genAttrs[g.pick(len(genAttrs))]
+		attr := g.attr()
 		if g.chance(0.04) {
 			attr = ":attr/missing"
 		}
@@ -183,7 +191,7 @@ func (g *gen) clause(depth int, allowFallback bool) factstore.Clause {
 	if g.chance(0.5) {
 		ft := &factstore.FullText{Entity: factstore.Var("e"), Query: genStrings[1+g.pick(len(genStrings)-1)]}
 		if g.chance(0.4) {
-			ft.Attribute = genAttrs[g.pick(len(genAttrs))]
+			ft.Attribute = g.attr()
 		}
 		return ft
 	}
@@ -245,7 +253,7 @@ func envInt(name string, def int) int {
 
 type confStats struct {
 	queries, asOf, skipped, fresh, nonEmpty int
-	paths                              StatsSnapshot
+	paths                                   StatsSnapshot
 }
 
 func TestConformance(t *testing.T) {
@@ -498,6 +506,14 @@ func reportMismatch(t *testing.T, b *both, q factstore.Query, asOf *time.Time, g
 	if asOf != nil {
 		when = "as of " + asOf.Format(time.RFC3339Nano)
 	}
-	t.Fatalf("pg differs from MemoryStore (%s)\nminimal query:\n%s\n%#v\ncurrent facts:\n%spg (err=%v):\n%smem:\n%sSQL:\n%s",
-		when, small.String(), small, facts.String(), err, fmtRows(got), fmtRows(want), sql)
+	var logRows strings.Builder
+	if rows, qerr := b.pg.Pool().Query(context.Background(), `SELECT entity, attr, op, vkind, value::text, written_at, retracted_at FROM `+b.pg.sh.factsTable()+` WHERE tenant = $1 ORDER BY id`, b.pg.tenant); qerr == nil {
+		for rows.Next() {
+			vals, _ := rows.Values()
+			fmt.Fprintf(&logRows, "  %v\n", vals)
+		}
+		rows.Close()
+	}
+	t.Fatalf("pg differs from MemoryStore (%s)\nminimal query:\n%s\n%#v\ncurrent facts:\n%spg (err=%v):\n%smem:\n%sSQL:\n%s\nfacts log:\n%s",
+		when, small.String(), small, facts.String(), err, fmtRows(got), fmtRows(want), sql, logRows.String())
 }

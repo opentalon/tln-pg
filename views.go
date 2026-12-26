@@ -255,10 +255,22 @@ func (v *viewSource) cellBranch(b *sqlb, sh *shared, attr string) string {
 		ent, vk, val, num, str, v.rel(), v.rowFilter(b, "v"), set, sh.factsTable(), ent, b.arg(attr), b.live("n"))
 }
 
-// entityBranch is a SELECT of the view's entity ids not hidden by a
-// whole-entity Retract tombstone.
+// entityBranch is a SELECT of the view's visible entity ids. Current
+// queries drop rows hidden by a whole-entity Retract tombstone (and keep a
+// re-declared bare entity, as MemoryStore does). As-of queries mirror
+// MemoryStore's history snapshot, which holds only entities with a live
+// cell: some view cell set and not shadowed at the instant.
 func (v *viewSource) entityBranch(b *sqlb, sh *shared) string {
 	ent := v.entityExpr("v")
-	return fmt.Sprintf(`SELECT %s AS entity FROM %s v WHERE %s AND NOT EXISTS (SELECT 1 FROM %s n WHERE n.tenant = $1 AND n.entity = %s AND n.attr = '' AND n.vkind = 'hide' AND %s)`,
-		ent, v.rel(), v.rowFilter(b, "v"), sh.factsTable(), ent, b.live("n"))
+	if b.asOf == nil {
+		return fmt.Sprintf(`SELECT %s AS entity FROM %s v WHERE %s AND NOT EXISTS (SELECT 1 FROM %s n WHERE n.tenant = $1 AND n.entity = %s AND n.attr = '' AND n.vkind = 'hide' AND %s)`,
+			ent, v.rel(), v.rowFilter(b, "v"), sh.factsTable(), ent, b.live("n"))
+	}
+	var anyCell []string
+	for _, attr := range v.attrOrder {
+		_, _, _, _, set := v.cellCols(b, attr, "v")
+		anyCell = append(anyCell, fmt.Sprintf(`(%s AND NOT EXISTS (SELECT 1 FROM %s n WHERE n.tenant = $1 AND n.entity = %s AND n.attr = %s AND %s))`,
+			set, sh.factsTable(), ent, b.arg(attr), b.live("n")))
+	}
+	return fmt.Sprintf(`SELECT %s AS entity FROM %s v WHERE %s AND (%s)`, ent, v.rel(), v.rowFilter(b, "v"), strings.Join(anyCell, " OR "))
 }

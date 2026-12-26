@@ -35,6 +35,10 @@ type entityState struct {
 	marker     bool // live bare-entity marker
 	entityHide bool // live whole-entity tombstone over a source view row
 	inView     bool // some source view has a row for this entity
+	// viewAttrs are the attributes those views can supply (set or NULL);
+	// removing such a cell must leave a tombstone so the view value under a
+	// shadowing log row doesn't resurface.
+	viewAttrs map[string]bool
 }
 
 func (e *entityState) exists() bool {
@@ -151,6 +155,12 @@ func (s *Store) loadState(ctx context.Context, tx pgx.Tx, ids []int64) (map[int6
 				return nil, err
 			}
 			st[id].inView = true
+			if st[id].viewAttrs == nil {
+				st[id].viewAttrs = map[string]bool{}
+			}
+			for a := range v.attrs {
+				st[id].viewAttrs[a] = true
+			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -316,10 +326,11 @@ func (s *Store) Retract(ctx context.Context, p factstore.RetractPattern) error {
 			if c.native {
 				w.close(id, attr, ts)
 			}
-			if c.view {
+			hide := es.viewAttrs[attr]
+			if hide {
 				w.insert(id, attr, "assert", hideEnc, ts)
 			}
-			c.visible, c.native, c.view, c.value = false, c.view, false, nil
+			c.visible, c.native, c.view, c.value = false, hide, false, nil
 			return nil
 		}
 		dropEntity := func() {
