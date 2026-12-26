@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+env:
+  # Pinned so lint is deterministic and reproducible locally. This build
+  # supports Go 1.25 and is installed as a prebuilt binary (no compile).
+  GOLANGCI_LINT_VERSION: v2.12.2
+
+jobs:
+  go-unit:
+    name: Go Unit Tests (no database)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      # TLN_PG_TEST_DSN is unset: the Postgres integration tests skip and the
+      # SQL-generation / codec / config tests run.
+      - run: go test -race ./...
+
+  go-postgres:
+    name: Go Tests (Postgres ${{ matrix.postgres }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["15", "16", "17", "18"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TLN_PG_TEST_DSN: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - run: go test -race -count=1 ./...
+
+  go-lint:
+    name: Go Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      # Install the pinned golangci-lint binary directly (the module proxy /
+      # release CDN with an explicit retry), rather than golangci-lint-action,
+      # which has intermittently failed to fetch its binary (HTTP 503).
+      - name: Install golangci-lint
+        run: |
+          set +e
+          ok=0
+          for i in 1 2 3 4 5; do
+            curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh \
+              | sh -s -- -b "$(go env GOPATH)/bin" "${GOLANGCI_LINT_VERSION}" && { ok=1; break; }
+            echo "golangci-lint install attempt $i failed; retrying in 10s"
+            sleep 10
+          done
+          [ "$ok" = 1 ] || { echo "golangci-lint install failed after retries"; exit 1; }
+          "$(go env GOPATH)/bin/golangci-lint" version
+      - name: Lint
+        run: |
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          golangci-lint run --timeout=5m ./...
+
+  gofmt:
+    name: gofmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt needed on:"; echo "$unformatted"; exit 1
+          fi

@@ -2,7 +2,9 @@ package tlnpg
 
 import (
 	"context"
+	"os"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -48,6 +50,30 @@ func TestDecisionLogRoundTrip(t *testing.T) {
 		t.Fatalf("actions\n got %#v\nwant %#v", actions, res.Actions)
 	}
 
+	// The README's "why did my plan change?" queries run as written.
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec := string(readme)
+	sec = sec[strings.Index(sec, "## Decision log"):]
+	sec = sec[strings.Index(sec, "```sql\n")+7:]
+	sec = sec[:strings.Index(sec, "```")]
+	for _, q := range strings.Split(sec, ";") {
+		if strings.TrimSpace(strings.Join(nonComment(q), "")) == "" {
+			continue
+		}
+		q = strings.ReplaceAll(q, "tln.decisions", b.pg.sh.decisionsTable())
+		rows, err := b.pg.Pool().Query(ctx, q)
+		if err != nil {
+			t.Fatalf("README query: %v\n%s", err, q)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("README query: %v\n%s", err, q)
+		}
+	}
+
 	// Tenant scoping: another tenant neither sees nor purges acme's log.
 	other := b.pg.WithTenant("other")
 	if rows, err := other.Decisions(ctx, "run-1"); err != nil || len(rows) != 0 {
@@ -72,6 +98,16 @@ func TestDecisionLogRoundTrip(t *testing.T) {
 	if rows, _ := b.pg.Decisions(ctx, "run-1"); len(rows) != 0 {
 		t.Fatalf("purge left %d decision rows", len(rows))
 	}
+}
+
+func nonComment(q string) []string {
+	var out []string
+	for _, l := range strings.Split(q, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(l), "--") {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 func TestConcurrentWritersSameEntity(t *testing.T) {

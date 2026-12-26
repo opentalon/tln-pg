@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/opentalon/tln-language/pkg/factstore"
+	"github.com/opentalon/tln-language/pkg/tln"
 )
 
 // both builds a pg store and a MemoryStore on one shared clock and applies
@@ -253,5 +254,24 @@ func TestNonIntegerRecordID(t *testing.T) {
 	}
 	if _, ok := s.LastWritten("abc", ":attr/x"); ok {
 		t.Fatal("LastWritten on a non-integer id should be unknown")
+	}
+}
+
+func TestFactoryOpensStore(t *testing.T) {
+	schema := testSchema(t)
+	setupMetrics(t, schema, []metricRow{{id: 1, tenant: "acme", hrv: 50.0}})
+	fs, err := Factory(tln.ConnectorSpec{Name: "pg", Plugin: "pg", Config: map[string]string{
+		"dsn": testDSN(t), "tenant": "acme", "schema": schema, "migrate": "true",
+		"view.day": schema + ".tln_days", "view.day.offset": "100",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := fs.(*Store)
+	defer s.Close()
+	mustAssert(t, s, f(1, ":record/type", "note"))
+	got := mustQuery(t, s, factstore.Query{Find: []string{"?e", "?t"}, Where: []factstore.Clause{pat(":record/type", V("t"))}})
+	if !sameRows(got, [][]any{{1.0, "note"}, {101.0, "day"}}) {
+		t.Fatalf("got %v", got)
 	}
 }
