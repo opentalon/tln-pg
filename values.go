@@ -30,11 +30,6 @@ const (
 	kindHide = "hide"
 )
 
-// numericKinds are the Go numeric types MemoryStore's toFloat accepts.
-var numericKinds = map[string]bool{
-	"float64": true, "float32": true, "int": true, "int32": true, "int64": true,
-}
-
 // encoded is a value ready for the facts table: its kind, its jsonb text, and
 // the typed shadow columns (num for numerics, str for strings) the SQL
 // translation compares on.

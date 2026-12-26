@@ -213,7 +213,7 @@ func runViewWorld(t *testing.T, seed int64) int {
 			}
 			got, err := pgQuery(pg, q, asOf)
 			if err != nil || !sameRows(got, want) {
-				reportMismatch(t, b, q, asOf, got, want, err)
+				reportMismatch(t, b, q, asOf)
 				return n
 			}
 			n++

@@ -346,11 +346,11 @@ func runWorld(t *testing.T, seed int64, perCheckpoint int, st *confStats) {
 			}
 			got, err := pgQuery(b.pg, q, asOf)
 			if err != nil || !sameRows(got, want) {
-				reportMismatch(t, b, q, asOf, got, want, err)
+				reportMismatch(t, b, q, asOf)
 				return
 			}
 			st.queries++
-			if len(want) > 0 && !(len(q.Aggregates) > 0 && len(q.GroupBy) == 0) {
+			if len(want) > 0 && (len(q.Aggregates) == 0 || len(q.GroupBy) > 0) {
 				st.nonEmpty++
 			}
 			if asOf != nil {
@@ -471,11 +471,11 @@ func shrinkClauses(cs []factstore.Clause) [][]factstore.Clause {
 	return out
 }
 
-func reportMismatch(t *testing.T, b *both, q factstore.Query, asOf *time.Time, got, want [][]any, err error) {
+func reportMismatch(t *testing.T, b *both, q factstore.Query, asOf *time.Time) {
 	t.Helper()
 	small := shrink(b, q, asOf)
-	got, err = pgQuery(b.pg, small, asOf)
-	want, _ = memQuery(b.mem, small, asOf)
+	got, err := pgQuery(b.pg, small, asOf)
+	want, _ := memQuery(b.mem, small, asOf)
 	snap := b.mem.Snapshot()
 	ids := make([]int, 0, len(snap))
 	for id := range snap {
