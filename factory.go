@@ -26,7 +26,7 @@ import (
 // Keys: dsn (required), tenant, schema (default "tln"), table (default
 // "facts"), decisions (default "decisions"), migrate ("true" runs Migrate),
 // and per source view view.<type> "<relation>" with optional
-// view.<type>.prefix and view.<type>.offset.
+// view.<type>.prefix, view.<type>.offset and view.<type>.shared.
 func Factory(spec tln.ConnectorSpec) (tln.FactStore, error) {
 	opts, dsn, err := optionsFromConfig(spec.Name, spec.Config)
 	if err != nil {
@@ -69,6 +69,12 @@ func optionsFromConfig(name string, cfg map[string]string) ([]Option, string, er
 		switch {
 		case strings.HasSuffix(rest, ".prefix"):
 			get(strings.TrimSuffix(rest, ".prefix")).Prefix = v
+		case strings.HasSuffix(rest, ".shared"):
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return nil, "", fmt.Errorf("tln-pg: store %q: %s must be \"true\" or \"false\" (got %q)", name, k, v)
+			}
+			get(strings.TrimSuffix(rest, ".shared")).Shared = b
 		case strings.HasSuffix(rest, ".offset"):
 			n, err := strconv.ParseInt(v, 10, 64)
 			if err != nil {

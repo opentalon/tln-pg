@@ -28,6 +28,10 @@ type View struct {
 	Relation string // "schema.name" or "name" (resolved on the search_path)
 	Prefix   string // attribute prefix, e.g. "day." → ":attr/day.km"
 	IDOffset int64  // added to id so entity ids don't collide
+	// Shared marks a source with no tenant column as deliberately visible to
+	// every tenant. Without it such a source is rejected, so a view that
+	// forgot its tenant column can't leak one tenant's rows to another.
+	Shared bool
 }
 
 type colClass int
@@ -130,6 +134,12 @@ ORDER BY ordinal_position`, schema, name)
 	}
 	if !hasID {
 		return nil, fmt.Errorf("tln-pg: view %q for type %q has no `id` column (columns: %s)", v.Relation, v.Type, colNames(cols))
+	}
+	if !vs.hasTenant && !v.Shared {
+		return nil, fmt.Errorf("tln-pg: view %q for type %q has no `tenant` column, so every tenant would see all its rows; add a tenant column, or mark it shared (view.%s.shared \"true\") if that is intended", v.Relation, v.Type, v.Type)
+	}
+	if vs.hasTenant && v.Shared {
+		return nil, fmt.Errorf("tln-pg: view %q for type %q is marked shared but has a `tenant` column; drop one of them", v.Relation, v.Type)
 	}
 	for a := range vs.attrs {
 		vs.attrOrder = append(vs.attrOrder, a)

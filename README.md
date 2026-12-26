@@ -56,6 +56,7 @@ tln bundle && tln run rules.tln
 | `view.<type>` | | map a table or view in as records of `<type>` (below) |
 | `view.<type>.prefix` | `""` | attribute prefix for that source's columns |
 | `view.<type>.offset` | `0` | added to the source's `id` to form the entity id |
+| `view.<type>.shared` | `false` | `"true"` for a source with no `tenant` column that every tenant may read (e.g. reference data) |
 
 ## Your tables as record sources (read-only)
 
@@ -64,7 +65,7 @@ Prepare data with a plain Postgres view (or point at a table) and tln reads it w
 ```sql
 CREATE VIEW public.tln_days AS
 SELECT d.id,                  -- required: integer entity id
-       d.athlete AS tenant,   -- optional: matched against the store's tenant
+       d.athlete AS tenant,   -- matched against the store's tenant
        d.hrv, d.sleep_hours AS sleep, d.note,
        d.updated_at           -- optional: freshness + time-travel visibility
 FROM daily_metrics d;
@@ -90,7 +91,7 @@ rule "Rest day" {
 }
 ```
 
-The convention: each row is one record whose `type` is the configured name. Column `id` (smallint / integer / bigint) is the entity id, plus `view.<type>.offset`. Column `tenant`, if present, filters rows to the store's tenant. Column `updated_at`, if present, is the row's write time. Every other column is an attribute: `attr "<prefix><column>"`, stored as `:attr/<prefix><column>`. The view's columns are checked when the store opens. A missing relation, a missing or non-integer `id`, or a non-timestamp `updated_at` stops startup with an error that names the problem.
+The convention: each row is one record whose `type` is the configured name. Column `id` (smallint / integer / bigint) is the entity id, plus `view.<type>.offset`. Column `tenant` filters rows to the store's tenant. A source without one is rejected at startup, so a view that forgot its tenant column can't show one tenant's rows to another; reference data that every tenant may read (zones, exercise catalogues) is mapped with `view.<type>.shared "true"`, and a shared source must not have a `tenant` column. Column `updated_at`, if present, is the row's write time. Every other column is an attribute: `attr "<prefix><column>"`, stored as `:attr/<prefix><column>`. The view's columns are checked when the store opens. A missing relation, a missing or non-integer `id`, a missing `tenant` on a non-shared source, or a non-timestamp `updated_at` stops startup with an error that names the problem.
 
 | Postgres column type | tln value |
 |---|---|

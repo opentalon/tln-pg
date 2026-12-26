@@ -209,7 +209,7 @@ func TestParseRecordID(t *testing.T) {
 func TestFactoryConfig(t *testing.T) {
 	opts, dsn, err := optionsFromConfig("pg", map[string]string{
 		"dsn": "postgres://x", "tenant": "acme", "migrate": "true", "schema": "s", "table": "t", "decisions": "d",
-		"view.day": "public.tln_days", "view.day.prefix": "day.", "view.day.offset": "1000000", "view.call": "calls",
+		"view.day": "public.tln_days", "view.day.prefix": "day.", "view.day.offset": "1000000", "view.call": "calls", "view.call.shared": "true",
 	})
 	if err != nil || dsn != "postgres://x" {
 		t.Fatalf("%v %q", err, dsn)
@@ -218,7 +218,7 @@ func TestFactoryConfig(t *testing.T) {
 	for _, o := range opts {
 		o(&c)
 	}
-	want := []View{{Type: "call", Relation: "calls"}, {Type: "day", Relation: "public.tln_days", Prefix: "day.", IDOffset: 1000000}}
+	want := []View{{Type: "call", Relation: "calls", Shared: true}, {Type: "day", Relation: "public.tln_days", Prefix: "day.", IDOffset: 1000000}}
 	if c.tenant != "acme" || !c.migrate || c.schema != "s" || c.table != "t" || c.decisions != "d" || !reflect.DeepEqual(c.views, want) {
 		t.Fatalf("config %+v", c)
 	}
@@ -228,6 +228,7 @@ func TestFactoryConfig(t *testing.T) {
 		{"dsn": "x", "bogus": "1"},
 		{"dsn": "x", "view.day.offset": "1"},
 		{"dsn": "x", "view.day": "t", "view.day.offset": "one"},
+		{"dsn": "x", "view.day": "t", "view.day.shared": "yes please"},
 	} {
 		if _, _, err := optionsFromConfig("pg", bad); err == nil {
 			t.Errorf("config %v should fail", bad)

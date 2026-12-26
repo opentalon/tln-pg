@@ -241,17 +241,46 @@ func TestViewValidation(t *testing.T) {
 	schema := testSchema(t)
 	exec(t, `CREATE TABLE `+schema+`.noid (key int, v text)`)
 	exec(t, `CREATE TABLE `+schema+`.badid (id text, v text)`)
+	exec(t, `CREATE TABLE `+schema+`.notenant (id int, v text)`)
+	exec(t, `CREATE TABLE `+schema+`.withtenant (id int, tenant text, v text)`)
 	dsn := testDSN(t)
 	for _, tc := range []struct {
-		rel, want string
+		rel    string
+		shared bool
+		want   string
 	}{
-		{schema + ".missing", "not found"},
-		{schema + ".noid", "no `id` column"},
-		{schema + ".badid", "column id must be"},
+		{schema + ".missing", true, "not found"},
+		{schema + ".noid", true, "no `id` column"},
+		{schema + ".badid", true, "column id must be"},
+		{schema + ".notenant", false, "no `tenant` column"},
+		{schema + ".withtenant", true, "marked shared but has a `tenant` column"},
 	} {
-		_, err := New(context.Background(), dsn, WithTable(schema, "facts"), WithMigrate(true), WithView(View{Type: "x", Relation: tc.rel}))
+		_, err := New(context.Background(), dsn, WithTable(schema, "facts"), WithMigrate(true), WithView(View{Type: "x", Relation: tc.rel, Shared: tc.shared}))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("view %s: err = %v, want %q", tc.rel, err, tc.want)
+		}
+	}
+}
+
+// A source with no tenant column is visible to every tenant only when it is
+// marked shared.
+func TestSharedViewVisibleToEveryTenant(t *testing.T) {
+	schema := testSchema(t)
+	exec(t, `CREATE TABLE `+schema+`.zones (id int, name text)`)
+	exec(t, `INSERT INTO `+schema+`.zones VALUES (1, 'alps')`)
+	for _, tenant := range []string{"a", "b"} {
+		s, err := New(context.Background(), testDSN(t), WithTable(schema, "facts"), WithMigrate(true), WithTenantID(tenant),
+			WithView(View{Type: "zone", Relation: schema + ".zones", Shared: true}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.Query(context.Background(), factstore.Query{
+			Find:  []string{"?e", "?n"},
+			Where: []factstore.Clause{&factstore.Pattern{Entity: factstore.Var("?e"), Attribute: ":attr/name", Value: factstore.Var("?n")}},
+		})
+		s.Close()
+		if err != nil || len(rows) != 1 || rows[0][1] != "alps" {
+			t.Fatalf("tenant %s: rows %v err %v", tenant, rows, err)
 		}
 	}
 }
