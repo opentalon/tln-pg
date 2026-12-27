@@ -9,7 +9,7 @@ Facts live in an append-only log table in your Postgres, so every rule, `detect`
 
 ```tln
 # mod.tln
-plugin "pg" "v0.1.0" store
+plugin "pg" "v0.2.0" store
 ```
 ```tln
 # config/store.tln  (absent → in-memory; env resolves at run time)
