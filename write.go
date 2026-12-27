@@ -228,8 +228,12 @@ var (
 // declares a bare entity. Facts with an empty RecordID are skipped; a
 // non-integer RecordID fails the whole batch (MemoryStore applies the facts
 // before the bad one — here nothing is applied). Fact.Entity is ignored: the
-// tenant is the store's.
+// tenant is the store's (fixed, or the one ctx names for `tenant_from`).
 func (s *Store) Assert(ctx context.Context, facts []factstore.Fact) error {
+	s, err := s.scoped(ctx)
+	if err != nil {
+		return err
+	}
 	type item struct {
 		id  int64
 		f   factstore.Fact
@@ -303,6 +307,10 @@ func (s *Store) Assert(ctx context.Context, facts []factstore.Fact) error {
 // op = 'retract' row; a cell (or entity) backed by a source view is hidden
 // by a tombstone — the source itself is never written.
 func (s *Store) Retract(ctx context.Context, p factstore.RetractPattern) error {
+	s, err := s.scoped(ctx)
+	if err != nil {
+		return err
+	}
 	if p.RecordID == "" {
 		return fmt.Errorf("tln-pg: retract: RecordID is required")
 	}

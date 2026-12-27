@@ -13,7 +13,9 @@ package tlnpg
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,11 +27,19 @@ import (
 )
 
 // Store is a tenant-scoped FactStore over PostgreSQL. It implements
-// factstore.FactStore, factstore.Freshness and factstore.TimeTraveler.
-// A Store is safe for concurrent use.
+// factstore.FactStore, factstore.FreshnessContext, factstore.Freshness and
+// factstore.TimeTraveler. A Store is safe for concurrent use.
+//
+// The tenant is either fixed ([WithTenantID], config `tenant`) or taken per
+// operation from the run context ([WithTenantFromContext], config
+// `tenant_from`): one Store and one pool then serve every tenant, and each
+// tln run names the tenant it is for.
 type Store struct {
 	sh     *shared
 	tenant string
+	// tenantFrom, when set, is the run-context key every operation reads its
+	// tenant from (factstore.ContextValue); tenant is then unused.
+	tenantFrom string
 }
 
 // shared is the state every tenant-scoped copy of a Store shares.
@@ -84,6 +94,8 @@ type Option func(*config)
 
 type config struct {
 	tenant    string
+	tenantSet bool
+	from      string
 	schema    string
 	table     string
 	decisions string
@@ -93,7 +105,19 @@ type config struct {
 }
 
 // WithTenantID sets the tenant every query and write is scoped to (default "").
-func WithTenantID(id string) Option { return func(c *config) { c.tenant = id } }
+// Mutually exclusive with [WithTenantFromContext].
+func WithTenantID(id string) Option {
+	return func(c *config) { c.tenant, c.tenantSet = id, true }
+}
+
+// WithTenantFromContext makes every operation take its tenant from the run
+// context value under key (factstore.ContextValue) — what a tln host
+// supplies per run with tln.WithContext. The value must be a non-empty
+// string or an integer (formatted in base 10); anything else, or no value,
+// fails the operation with an error (LastWritten, which cannot return one,
+// reports "unknown"). There is no fallback tenant. Mutually exclusive with
+// [WithTenantID].
+func WithTenantFromContext(key string) Option { return func(c *config) { c.from = key } }
 
 // WithTable sets the schema and name of the facts log table
 // (default "tln", "facts").
@@ -157,13 +181,16 @@ func newStore(ctx context.Context, pool *pgxpool.Pool, owns bool, opts []Option)
 	if cfg.clock == nil {
 		cfg.clock = time.Now
 	}
+	if cfg.from != "" && cfg.tenantSet {
+		return nil, errors.New("tln-pg: a fixed tenant (WithTenantID / `tenant`) and a tenant from the run context (WithTenantFromContext / `tenant_from`) are mutually exclusive")
+	}
 	sh := &shared{
 		pool: pool, ownsPool: owns,
 		schema: cfg.schema, table: cfg.table, decisions: cfg.decisions,
 		clock:            cfg.clock,
 		freshnessTimeout: 5 * time.Second,
 	}
-	s := &Store{sh: sh, tenant: cfg.tenant}
+	s := &Store{sh: sh, tenant: cfg.tenant, tenantFrom: cfg.from}
 	if cfg.migrate {
 		if err := s.Migrate(ctx); err != nil {
 			return nil, err
@@ -184,12 +211,87 @@ func newStore(ctx context.Context, pool *pgxpool.Pool, owns bool, opts []Option)
 
 // WithTenant returns a copy of the store scoped to tenant id. The copy shares
 // the pool, views and counters; close only the original.
+//
+// On a store that takes its tenant from the run context, the copy is pinned
+// to id instead: it no longer reads the context. That is the explicit path
+// for host code acting on one known tenant outside a run (an admin job, a
+// GDPR purge via [Store.PurgeTenant]).
 func (s *Store) WithTenant(id string) *Store {
 	return &Store{sh: s.sh, tenant: id}
 }
 
-// Tenant reports the tenant this store is scoped to.
-func (s *Store) Tenant() string { return s.tenant }
+// Tenant reports the fixed tenant this store is scoped to ("" when the
+// tenant comes from the run context — see [Store.TenantFrom]).
+func (s *Store) Tenant() string {
+	if s.tenantFrom != "" {
+		return ""
+	}
+	return s.tenant
+}
+
+// TenantFrom reports the run-context key the tenant is read from, or "" for
+// a store with a fixed tenant.
+func (s *Store) TenantFrom() string { return s.tenantFrom }
+
+// ErrNoTenant is returned (wrapped) by every operation of a store that takes
+// its tenant from the run context when the run carries no usable value.
+var ErrNoTenant = errors.New("tln-pg: no tenant in the run context")
+
+// scoped returns the store to run one operation against: s itself for a
+// fixed tenant, or a copy pinned to the tenant the run context names. It
+// fails closed — a missing, empty or non-string/non-integer value is an
+// error, never the empty or a default tenant.
+func (s *Store) scoped(ctx context.Context) (*Store, error) {
+	if s.tenantFrom == "" {
+		return s, nil
+	}
+	id, err := tenantFromContext(ctx, s.tenantFrom)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{sh: s.sh, tenant: id}, nil
+}
+
+// tenantFromContext reads and validates the tenant under key. Strings are
+// taken as-is; integers are formatted in base 10 so a host may pass an id
+// either way. Floats are rejected: 17.0 vs "17" vs "1.7e1" is a guess.
+func tenantFromContext(ctx context.Context, key string) (string, error) {
+	v, ok := factstore.ContextValue(ctx, key)
+	if !ok || v == nil {
+		return "", fmt.Errorf("%w: context.%s is not set (pass it with tln.WithContext)", ErrNoTenant, key)
+	}
+	var id string
+	switch t := v.(type) {
+	case string:
+		id = t
+	case int:
+		id = strconv.FormatInt(int64(t), 10)
+	case int8:
+		id = strconv.FormatInt(int64(t), 10)
+	case int16:
+		id = strconv.FormatInt(int64(t), 10)
+	case int32:
+		id = strconv.FormatInt(int64(t), 10)
+	case int64:
+		id = strconv.FormatInt(t, 10)
+	case uint:
+		id = strconv.FormatUint(uint64(t), 10)
+	case uint8:
+		id = strconv.FormatUint(uint64(t), 10)
+	case uint16:
+		id = strconv.FormatUint(uint64(t), 10)
+	case uint32:
+		id = strconv.FormatUint(uint64(t), 10)
+	case uint64:
+		id = strconv.FormatUint(t, 10)
+	default:
+		return "", fmt.Errorf("%w: context.%s is a %T; want a string or an integer", ErrNoTenant, key, v)
+	}
+	if strings.TrimSpace(id) == "" {
+		return "", fmt.Errorf("%w: context.%s is empty", ErrNoTenant, key)
+	}
+	return id, nil
+}
 
 // Pool exposes the underlying pool (for hosts that share it).
 func (s *Store) Pool() *pgxpool.Pool { return s.sh.pool }
@@ -297,7 +399,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 // PurgeTenant hard-deletes every fact and decision-log row of this store's
 // tenant — the GDPR erasure path, and the only operation that deletes from
 // the logs. Source views are never touched. Returns the facts rows deleted.
+//
+// On a store that takes its tenant from the run context, the tenant is the
+// one ctx names (and an error when it names none).
 func (s *Store) PurgeTenant(ctx context.Context) (int64, error) {
+	s, err := s.scoped(ctx)
+	if err != nil {
+		return 0, err
+	}
 	tx, err := s.sh.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
@@ -321,7 +430,8 @@ func firstLine(s string) string {
 }
 
 var (
-	_ factstore.FactStore    = (*Store)(nil)
-	_ factstore.Freshness    = (*Store)(nil)
-	_ factstore.TimeTraveler = (*Store)(nil)
+	_ factstore.FactStore        = (*Store)(nil)
+	_ factstore.Freshness        = (*Store)(nil)
+	_ factstore.FreshnessContext = (*Store)(nil)
+	_ factstore.TimeTraveler     = (*Store)(nil)
 )

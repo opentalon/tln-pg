@@ -40,9 +40,14 @@ func (d Decision) Action() tln.Action {
 }
 
 // LogResult appends a run's verdicts and actions to the decision log in one
-// transaction, under this store's tenant. The log is append-only; only
+// transaction, under this store's tenant (or, for a store with
+// `tenant_from`, the tenant ctx names — an error when it names none). The log is append-only; only
 // PurgeTenant deletes from it.
 func (s *Store) LogResult(ctx context.Context, runID string, res *tln.Result) error {
+	s, err := s.scoped(ctx)
+	if err != nil {
+		return err
+	}
 	if res == nil {
 		return nil
 	}
@@ -81,8 +86,13 @@ func (s *Store) LogResult(ctx context.Context, runID string, res *tln.Result) er
 	return tx.Commit(ctx)
 }
 
-// Decisions reads back one run's decision-log rows (this tenant), in order.
+// Decisions reads back one run's decision-log rows (this tenant — for a store
+// with `tenant_from`, the one ctx names), in order.
 func (s *Store) Decisions(ctx context.Context, runID string) ([]Decision, error) {
+	s, err := s.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.sh.pool.Query(ctx, fmt.Sprintf(`SELECT run_id, tenant, logged_at, seq, kind, rule, entity, verb, target, role, args::text, reason, priority, strict FROM %s WHERE tenant = $1 AND run_id = $2 ORDER BY seq`, s.sh.decisionsTable()), s.tenant, runID)
 	if err != nil {
 		return nil, err
