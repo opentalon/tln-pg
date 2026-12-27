@@ -14,7 +14,7 @@ import (
 // Factory builds the store from a project's config/store.tln (ADR 0013):
 //
 //	# mod.tln
-//	plugin "pg" "v0.1.0" store
+//	plugin "pg" "v0.2.0" store
 //	# config/store.tln
 //	store pg {
 //	  dsn         env "TLN_PG_DSN"
